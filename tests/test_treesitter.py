@@ -12,6 +12,39 @@ def test_available():
     assert available() is True
 
 
+def test_access_handles_both_binding_shapes():
+    """_Access must reproduce the old accessors for property- AND method-style tree-sitter nodes.
+
+    The installed binding (one shape) is covered by the symbol tests; this covers the other shape,
+    which the real parser here never exercises, using lightweight fake nodes.
+    """
+    from veridge.treesitter import _Access
+
+    class PropNode:                       # property-style: .type is str, .children is a list
+        def __init__(self, type_, children=()):
+            self.type = type_
+            self.children = list(children)
+
+    class MethNode:                       # method-style: .kind(), .child_count(), .child(i)
+        def __init__(self, kind, kids=()):
+            self._kind, self._kids = kind, list(kids)
+        def kind(self):
+            return self._kind
+        def child_count(self):
+            return len(self._kids)
+        def child(self, i):
+            return self._kids[i]
+
+    for make in (PropNode, MethNode):
+        leaf = make("identifier")
+        root = make("program", [leaf])
+        acc = _Access(root)
+        assert acc.ntype(root) == "program"
+        assert acc.ntype(leaf) == "identifier"
+        assert acc.children(root) == [leaf]
+        assert acc.children(leaf) == []
+
+
 def test_js_symbols_and_calls():
     syms = extract_symbols(
         ".js", "function greet(n){ return n }\nclass App { start(){ return greet(1) } }\n")

@@ -115,20 +115,32 @@ def _root(tree):
     return r() if callable(r) else r
 
 
-def _ntype(node) -> str | None:
-    t = getattr(node, "type", None)
-    if isinstance(t, str):
-        return t
-    k = _resolve(node, "kind")
-    return k if isinstance(k, str) else None
+class _Access:
+    """Node accessors bound **once** to the parser's binding shape (node fields as properties
+    vs methods), so the hot tree walk skips the per-node getattr/callable probing. A binding is
+    consistent within one tree, so detecting the shape from the root is safe for every node.
+    """
 
+    __slots__ = ("_type_prop", "_kind_method", "_children_prop", "_count_method")
 
-def _children(node) -> list:
-    ch = getattr(node, "children", None)
-    if isinstance(ch, (list, tuple)):
-        return list(ch)
-    cnt = _resolve(node, "child_count") or 0
-    return [node.child(i) for i in range(cnt)]
+    def __init__(self, root) -> None:
+        self._type_prop = isinstance(getattr(root, "type", None), str)
+        self._kind_method = callable(getattr(root, "kind", None))
+        self._children_prop = isinstance(getattr(root, "children", None), (list, tuple))
+        self._count_method = callable(getattr(root, "child_count", None))
+
+    def ntype(self, node) -> str | None:
+        if self._type_prop:
+            t = node.type
+            return t if isinstance(t, str) else None
+        k = node.kind() if self._kind_method else node.kind
+        return k if isinstance(k, str) else None
+
+    def children(self, node) -> list:
+        if self._children_prop:
+            return node.children
+        cnt = (node.child_count() if self._count_method else node.child_count) or 0
+        return [node.child(i) for i in range(cnt)]
 
 
 def _field_child(node, field_name: str):
@@ -165,28 +177,30 @@ def _name_of(node, data: bytes) -> str | None:
     return _text(nm, data) if nm is not None else None
 
 
-def _last_ident(node, data: bytes) -> str | None:
+def _last_ident(node, data: bytes, acc: _Access) -> str | None:
     """The last identifier-like leaf under ``node`` (the bare callee name of a call)."""
     order: list = []
 
     def collect(n):
-        if _ntype(n) in _IDENT_TYPES and not _children(n):
+        ch = acc.children(n)                     # fetch children once, not twice
+        if not ch and acc.ntype(n) in _IDENT_TYPES:
             order.append(n)
-        for c in _children(n):
+        for c in ch:
             collect(c)
 
     collect(node)
     return _text(order[-1], data) if order else None
 
 
-def _callee_name(node, data: bytes, field_name: str) -> str | None:
-    return _last_ident(_field_child(node, field_name) or node, data)
+def _callee_name(node, data: bytes, field_name: str, acc: _Access) -> str | None:
+    return _last_ident(_field_child(node, field_name) or node, data, acc)
 
 
-def _walk(node, lang: str, data: bytes, stack: list[Symbol], out: list[Symbol]) -> None:
+def _walk(node, lang: str, data: bytes, stack: list[Symbol], out: list[Symbol],
+          acc: _Access) -> None:
     defs = _DEF_KINDS[lang]
     calls = _CALL_TYPES[lang]
-    t = _ntype(node)
+    t = acc.ntype(node)
     pushed = False
     if t in defs:
         name = _name_of(node, data)
@@ -197,11 +211,11 @@ def _walk(node, lang: str, data: bytes, stack: list[Symbol], out: list[Symbol]) 
             stack.append(sym)
             pushed = True
     elif t in calls and stack:
-        callee = _callee_name(node, data, calls[t])
+        callee = _callee_name(node, data, calls[t], acc)
         if callee and callee not in stack[-1].calls:
             stack[-1].calls.append(callee)
-    for ch in _children(node):
-        _walk(ch, lang, data, stack, out)
+    for ch in acc.children(node):
+        _walk(ch, lang, data, stack, out, acc)
     if pushed:
         stack.pop()
 
@@ -215,8 +229,9 @@ def _symbols_for_lang(lang: str, source: str) -> list[Symbol] | None:
             tree = parser.parse(source)          # method-style bindings want str
         except TypeError:
             tree = parser.parse(data)            # property-style bindings want bytes
+        root = _root(tree)
         out: list[Symbol] = []
-        _walk(_root(tree), lang, data, [], out)
+        _walk(root, lang, data, [], out, _Access(root))
         return out
     except Exception:
         return None
