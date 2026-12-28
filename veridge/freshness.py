@@ -14,17 +14,18 @@ sync; the gate also reports broken references and orphan files.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from hashlib import blake2b
 from os import PathLike
 from os.path import splitext
 from pathlib import Path
 
-from veridge.indexer import build_graph
+from veridge.indexer import build_cached
 from veridge.model import Graph
+from veridge.store import MAX_FILE_BYTES, content_signature
 from veridge.walk import iter_files
 
-# Text whose content we digest (cheap to hold whole); everything else gets a stat signature.
-_HASH_CAP = 1_000_000
+# Content-digest every text file the indexer can parse (same cap as the reader), so a parsed file
+# always carries a content signature — never a stat one the incremental cache could reuse stale.
+_HASH_CAP = MAX_FILE_BYTES
 _TEXT_EXTS = frozenset({
     ".md", ".markdown", ".rst", ".txt", ".adoc", ".py", ".js", ".ts", ".tsx", ".jsx", ".mjs",
     ".cjs", ".vue", ".toml", ".ini", ".cfg", ".conf", ".yaml", ".yml", ".html", ".htm", ".css",
@@ -33,11 +34,6 @@ _TEXT_EXTS = frozenset({
 })
 
 Manifest = dict[str, str]
-
-
-def _content_digest(path: Path) -> str:
-    raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
-    return blake2b(raw, digest_size=12).hexdigest()
 
 
 def _signature(root: Path, rel: str) -> str | None:
@@ -49,7 +45,7 @@ def _signature(root: Path, rel: str) -> str | None:
         return None
     if splitext(rel)[1].lower() in _TEXT_EXTS and st.st_size <= _HASH_CAP:
         try:
-            return "c:" + _content_digest(p)
+            return content_signature(p.read_bytes())
         except OSError:
             return None
     # Nanosecond mtime: a same-size edit within the same second still registers as a change.
@@ -63,11 +59,15 @@ def build_manifest(root: str | PathLike[str]) -> Manifest:
 
 
 def index(root: str | PathLike[str]) -> tuple[Graph, Manifest]:
-    """Build the graph and the manifest from a single directory walk."""
+    """Build the graph and the manifest from a single directory walk.
+
+    Uses the incremental builder: files whose freshness signature is unchanged since the last
+    build are not re-read, so the rebuild is fast while the graph stays identical to a full one.
+    """
     base = Path(root).resolve()
     rels = iter_files(base)
-    graph = build_graph(base, _rels=rels)
     manifest = {rel: sig for rel in rels if (sig := _signature(base, rel)) is not None}
+    graph = build_cached(base, _rels=rels, signatures=manifest)
     return graph, manifest
 
 

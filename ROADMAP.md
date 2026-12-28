@@ -138,10 +138,14 @@ watch` polls on an interval (stdlib `time.sleep`, no `watchdog` dep); `veridge i
 drops a `post-commit` git hook running `veridge build` (refuses to clobber a foreign hook;
 idempotent for ours). 6 tests; 87 pass, ruff clean.
 
-**Follow-up (not blocking):** *incremental* rebuild — re-index only the changed files and patch
-their nodes/edges. The current rebuild is full but fast, and **correct by construction** (cross-
-file edges and the resolution indexes depend on the whole file set), so incremental is a pure
-optimisation, never a correctness shortcut.
+**Incremental rebuild ☑ (shipped, v0.8.0).** `veridge build` now reuses each unchanged file's
+cached parse (symbols/imports/references), keyed by its content signature, and re-reads only the
+files that changed; whole-project resolution still runs every time, so the graph is **identical to
+a full build** (an invariant test asserts this across modify/add/remove/rename, a version/parser
+change, and line-ending flips). On a ~3,600-file monorepo a no-change rebuild drops from ~32s to
+~2.5s. Split: [`indexer.py`](veridge/indexer.py) `FileExtract` / `_extract_all` (per-file, cached)
+vs `_assemble` (cross-file); cache in `.veridge/cache.json`, invalidated on a Veridge/parser
+version or extractor-fingerprint change.
 
 ---
 
@@ -171,7 +175,6 @@ tested, published alpha. What remains is **backlog, not a committed plan** — p
 real need appears:
 
 - **Cross-file import edges for Go/Rust/Java** (today: symbols + calls; imports for Python/JS/TS).
-- **Incremental rebuild** in watch-mode (today: full but fast, and correct by construction).
 - Larger-graph viewer performance (the force layout is O(n²); backbone mode already caps it).
 
 **North star (unchanged):** every feature here is something an agent or a human gets *for free
